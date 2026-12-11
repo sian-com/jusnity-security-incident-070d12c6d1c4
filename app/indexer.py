@@ -1,6 +1,9 @@
 """元データ（PostgreSQL の call_records）から、分析用の検索インデックス（demo-indexd）を作る処理。"""
+import hashlib
+import hmac
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -8,6 +11,12 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 INDEXD_URL = os.environ.get("INDEXD_URL", "http://indexd:9200").rstrip("/")
 INDEXD_API_KEY = os.environ.get("INDEXD_API_KEY", "")
 INDEX_NAME = "calls"
+PSEUDONYM_KEY = os.environ["LAB_PSEUDONYM_KEY"].encode("utf-8")
+
+# 文字起こしの処理が付けた位置（transcript_pii_spans）の種類ごとの置き換え
+SPAN_LABELS = {"person_name": "[氏名]", "address": "[住所]", "phone_number": "[電話番号]"}
+# 検出漏れに備え、電話番号らしい数字列（ハイフン・空白の有無を問わない）も伏せる
+PHONE_RE = re.compile(r"(?<![0-9０-９])[0０][0-9０-９]{1,4}[-‐－ー\s]?[0-9０-９]{1,4}[-‐－ー\s]?[0-9０-９]{3,4}(?![0-9０-９])")
 
 
 def indexd_request(method: str, path: str, body=None, timeout: float = 5.0):
@@ -41,14 +50,36 @@ def load_rows() -> list[dict]:
         ).fetchall()
 
 
+def caller_ref(number: str) -> str:
+    """電話番号を、同じ番号なら同じ値になる鍵付きハッシュ（仮名）に置き換える。鍵は索引に入れない。"""
+    digits = re.sub(r"\D", "", number)
+    return "c_" + hmac.new(PSEUDONYM_KEY, digits.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def redact_transcript(text: str, spans) -> str:
+    """位置の付いた氏名・住所・電話番号を伏せ、さらに電話番号らしい数字列を伏せる。"""
+    valid = []
+    for sp in spans or []:
+        try:
+            start, end = int(sp["start"]), int(sp["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= start < end <= len(text):
+            valid.append((start, end, SPAN_LABELS.get(sp.get("type"), "[個人情報]")))
+    out = text
+    for start, end, label in sorted(valid, key=lambda x: x[0], reverse=True):
+        out = out[:start] + label + out[end:]
+    return PHONE_RE.sub("[電話番号]", out)
+
+
 def build_document(row: dict) -> dict:
-    # 検証のため、元データの項目をそのまま索引へ入れている
+    # 検証用の索引には、品質分析に要る項目だけを、仮名化・伏せ字にしてから入れる
     return {
         "id": f"rec-{row['record_id']}",
-        "caller_number": row["caller_number"],
+        "caller_ref": caller_ref(row["caller_number"]),
         "called_at": row["called_at"].isoformat(),
         "duration_sec": row["duration_sec"],
-        "transcript": row["transcript"],
+        "transcript": redact_transcript(row["transcript"], row["transcript_pii_spans"]),
     }
 
 

@@ -1,4 +1,4 @@
-name: jusnity-lab-d147-main
+name: jusnity-lab-d147-solution
 
 services:
   db:
@@ -9,8 +9,10 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d lab_callqa"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_callqa"]
       interval: 2s
       timeout: 3s
       retries: 20
@@ -19,13 +21,18 @@ services:
   indexd:
     build: ./indexd
     environment:
-      # 既定値のまま（INDEXD_AUTH_MODE 未設定＝認証なし、INDEXD_ACCESS_LOG 未設定＝記録なし）
       INDEXD_DATA_DIR: /data
+      # 層2：既定の「認証なし」をやめ、権限ごとのキーを分ける（admin のキーはアプリへ渡さない）
+      INDEXD_AUTH_MODE: apikey
+      INDEXD_WRITE_KEYS: demo_index_writer_key_change_me
+      INDEXD_ADMIN_KEYS: demo_index_admin_key_change_me
+      # 層4：アクセス記録をボリューム上に残す（コンテナを作り直しても消えない）
+      INDEXD_ACCESS_LOG: /data/logs/access.jsonl
     volumes:
       - index_data:/data
-    # 検証のために開けたポートが、そのままホストの外向きの口として残っている
-    ports:
-      - "127.0.0.1:${LAB_INDEX_PORT:-23581}:9200"
+    # 層1：ホストへの公開ポートを持たず、内側のネットワーク（internal）だけに置く
+    networks:
+      - backend
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9200/health', timeout=2)"]
       interval: 2s
@@ -37,12 +44,20 @@ services:
     environment:
       DATABASE_URL: postgresql://lab_app:lab_app_demo_pass@db:5432/lab_callqa
       INDEXD_URL: http://indexd:9200
+      INDEXD_API_KEY: demo_index_writer_key_change_me
       LAB_ANALYST_TOKEN: tok_analyst_demo
+      # 層3：電話番号の仮名化に使う鍵（索引には入れない）
+      LAB_PSEUDONYM_KEY: demo_pseudonym_key_change_me
     depends_on:
       db:
         condition: service_healthy
       indexd:
         condition: service_healthy
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -52,6 +67,13 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-23580}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true
 
 volumes:
   index_data:

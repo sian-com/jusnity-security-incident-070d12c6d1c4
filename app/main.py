@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from indexer import INDEX_NAME, indexd_request, load_rows, push_index
 
 SERVICE = "jusnity-callqa-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 ANALYST_TOKEN = os.environ["LAB_ANALYST_TOKEN"]
 logger = logging.getLogger("lab_app")
 STATE = {"indexed": False}
