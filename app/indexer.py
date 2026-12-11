@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -52,7 +53,8 @@ def load_rows() -> list[dict]:
 
 def caller_ref(number: str) -> str:
     """電話番号を、同じ番号なら同じ値になる鍵付きハッシュ（仮名）に置き換える。鍵は索引に入れない。"""
-    digits = re.sub(r"\D", "", number)
+    normalized = unicodedata.normalize("NFKC", number)
+    digits = re.sub(r"[^0-9]", "", normalized)
     return "c_" + hmac.new(PSEUDONYM_KEY, digits.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
@@ -66,10 +68,24 @@ def redact_transcript(text: str, spans) -> str:
             continue
         if 0 <= start < end <= len(text):
             valid.append((start, end, SPAN_LABELS.get(sp.get("type"), "[個人情報]")))
-    out = text
-    for start, end, label in sorted(valid, key=lambda x: x[0], reverse=True):
-        out = out[:start] + label + out[end:]
-    return PHONE_RE.sub("[電話番号]", out)
+    # 重複・入れ子スパンがある場合は安全に結合してから置換する
+    merged = []
+    for start, end, label in sorted(valid, key=lambda x: (x[0], -x[1])):
+        if merged and start < merged[-1][1]:
+            prev_start, prev_end, prev_label = merged[-1]
+            new_end = max(prev_end, end)
+            new_label = prev_label if prev_label == label else "[個人情報]"
+            merged[-1] = (prev_start, new_end, new_label)
+        else:
+            merged.append((start, end, label))
+    parts = []
+    cursor = 0
+    for start, end, label in merged:
+        parts.append(text[cursor:start])
+        parts.append(label)
+        cursor = end
+    parts.append(text[cursor:])
+    return PHONE_RE.sub("[電話番号]", "".join(parts))
 
 
 def build_document(row: dict) -> dict:
